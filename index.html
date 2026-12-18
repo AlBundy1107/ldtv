@@ -4,24 +4,61 @@
 <meta charset="utf-8">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <style>
-  html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
-  #idle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-          background: radial-gradient(circle at 50% 45%, #0f1a36 0, #03050b 70%); }
-  #idle img { width: 26%; }
-  .layer { position: absolute; inset: 0; display: none; }
+  html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden;
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #fff; }
+
+  /* ── Standby (Smart-TV-Startbildschirm) ── */
+  #idle { position: absolute; inset: 0; overflow: hidden; background: #05070d; }
+  #idle .glow { position: absolute; width: 70%; height: 90%; border-radius: 50%; filter: blur(90px); opacity: .55; }
+  #idle .g1 { left: -15%; top: -25%; background: #1d3f9e; animation: drift1 22s ease-in-out infinite alternate; }
+  #idle .g2 { right: -20%; bottom: -35%; background: #8a5f12; animation: drift2 26s ease-in-out infinite alternate; }
+  @keyframes drift1 { to { transform: translate(18%, 14%); } }
+  @keyframes drift2 { to { transform: translate(-16%, -12%); } }
+  #idle .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; }
+  #idle img { width: 22%; border-radius: 32px; box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 20px 60px rgba(0,0,0,.7), 0 0 80px rgba(240,192,88,.18); }
+  #idle .brand { font-size: 26px; letter-spacing: 12px; font-weight: 700; color: rgba(255,255,255,.85); padding-left: 12px; }
+  #idle .clock { position: absolute; right: 48px; top: 36px; text-align: right; }
+  #idle .clock b { display: block; font-size: 46px; font-weight: 300; letter-spacing: 1px; }
+  #idle .clock span { font-size: 18px; color: rgba(255,255,255,.55); }
+  #idle .hint { position: absolute; left: 0; right: 0; bottom: 34px; text-align: center; font-size: 17px; color: rgba(255,255,255,.4); letter-spacing: 2px; }
+
+  .layer { position: absolute; inset: 0; display: none; background: #000; }
   .layer iframe { width: 100%; height: 100%; border: 0; }
 </style>
 </head>
 <body>
-<div id="idle"><img src="logo.png" alt=""></div>
+<div id="idle">
+  <div class="glow g1"></div><div class="glow g2"></div>
+  <div class="clock"><b id="clk">--:--</b><span id="dat"></span></div>
+  <div class="center"><img src="logo.png" alt=""><div class="brand">LIFE DISTRICT TV</div></div>
+  <div class="hint" id="hint"></div>
+</div>
 <div id="ytw" class="layer"><div id="ytp"></div></div>
 <div id="tw" class="layer"></div>
 
 <script>
-let mode = null, vol = 0, ended = false, curVid = null, curSid = null;
+let mode = null, vol = 0, ended = false, curVid = null, curSid = null, durSent = false;
 let yt = null, ytReady = false, ytPending = null, ytQueue = [], ytLoading = false;
 let tw = null, twQueue = [], twLoading = false;
 
+// Uhr nur einmal pro Minute aktualisieren (spart Leistung)
+const DAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+function tick() {
+  const d = new Date();
+  document.getElementById('clk').textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  document.getElementById('dat').textContent = DAYS[d.getDay()] + ', ' + d.getDate() + '.' + (d.getMonth() + 1) + '.';
+  setTimeout(tick, (60 - d.getSeconds()) * 1000 + 50);
+}
+tick();
+
+function hint(t) { document.getElementById('hint').textContent = t; }
+
+function post(name, body) {
+  try {
+    fetch('https://ld_tv/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify(body) }).catch(() => {});
+  } catch (e) {}
+}
 function loadScript(src, cb) {
   const s = document.createElement('script');
   s.src = src; s.onload = cb;
@@ -43,6 +80,8 @@ function withTW(cb) {
   loadScript('https://player.twitch.tv/js/embed/v1.js', () => twQueue.splice(0).forEach(f => f()));
 }
 function show(m) {
+  // Standby-Animation komplett aus, sobald ein Video läuft (spart GPU)
+  document.getElementById('idle').style.display = m ? 'none' : 'block';
   document.getElementById('ytw').style.display = m === 'youtube' ? 'block' : 'none';
   document.getElementById('tw').style.display = m === 'twitch' ? 'block' : 'none';
 }
@@ -55,11 +94,21 @@ function applyVol() {
 function killTwitch() { if (tw) { document.getElementById('tw').innerHTML = ''; tw = null; } }
 function stopYT() { if (yt && ytReady) { try { yt.stopVideo(); } catch (e) {} } ytPending = null; }
 
+function sendDuration() {
+  if (durSent || !yt || !ytReady) return;
+  try {
+    const d = yt.getDuration();
+    if (d > 0 && curSid) { durSent = true; post('duiInfo', { sid: curSid, vid: curVid, duration: d }); }
+  } catch (e) {}
+}
+
 function startYT(id, pos, paused) {
   ended = false;
-  yt.loadVideoById({ videoId: id, startSeconds: pos });
-  applyVol();
-  if (paused) setTimeout(() => { try { yt.pauseVideo(); } catch (e) {} }, 600);
+  try {
+    yt.loadVideoById({ videoId: id, startSeconds: pos });
+    applyVol();
+    if (paused) setTimeout(() => { try { yt.pauseVideo(); } catch (e) {} }, 600);
+  } catch (e) {}
 }
 function loadYT(id, pos, paused) {
   withYT(() => {
@@ -72,10 +121,10 @@ function loadYT(id, pos, paused) {
                       origin: location.origin },
         events: {
           onStateChange: (e) => {
-            if (e.data === 0) {            // Video zu Ende -> Logo zeigen, nicht neu starten, Server Bescheid geben
-              ended = true; show(null); reportEnded();
+            if (e.data === 0) {                       // zu Ende -> Standby, nicht neu starten, Server informieren
+              ended = true; hint(''); show(null); post('duiEnded', { sid: curSid, vid: curVid });
             } else if (e.data === 1 && mode === 'youtube') {
-              ended = false; show('youtube');
+              ended = false; show('youtube'); sendDuration();
             }
           },
           onReady: () => {
@@ -96,28 +145,24 @@ function loadYT(id, pos, paused) {
 function loadTW(ch, paused) {
   withTW(() => {
     killTwitch();
-    tw = new Twitch.Player('tw', {
-      channel: ch, parent: [location.hostname], width: '100%', height: '100%',
-      autoplay: true, muted: false, controls: false
-    });
-    tw.addEventListener(Twitch.Player.READY, () => { applyVol(); if (paused) tw.pause(); });
+    try {
+      tw = new Twitch.Player('tw', {
+        channel: ch, parent: [location.hostname], width: '100%', height: '100%',
+        autoplay: true, muted: false, controls: false
+      });
+      tw.addEventListener(Twitch.Player.READY, () => { applyVol(); if (paused) tw.pause(); });
+    } catch (e) {}
   });
-}
-
-function reportEnded() {
-  try {
-    fetch('https://ld_tv/duiEnded', { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-      body: JSON.stringify({ sid: curSid, vid: curVid }) }).catch(() => {});
-  } catch (e) {}
 }
 
 function sync(pos, paused, tol) {
   try {
-    if (mode === 'youtube' && ended) return;   // zu Ende: nicht wieder anwerfen
+    if (mode === 'youtube' && ended) return;
     if (mode === 'youtube' && yt && ytReady) {
       const cur = yt.getCurrentTime ? yt.getCurrentTime() : 0;
       if (paused) yt.pauseVideo(); else if (yt.getPlayerState() !== 1) yt.playVideo();
       if (Math.abs(cur - pos) > tol) yt.seekTo(pos, true);
+      sendDuration();
     } else if (mode === 'twitch' && tw) {
       if (paused) tw.pause(); else tw.play();
     }
@@ -131,7 +176,7 @@ window.addEventListener('message', (e) => {
   switch (d.action) {
     case 'load':
       if (typeof d.volume === 'number') vol = d.volume;
-      curVid = d.vid; curSid = d.sid || null; ended = false;
+      curVid = d.vid; curSid = d.sid || null; ended = false; durSent = false; hint('Wird geladen …');
       if (d.type === 'youtube') {
         killTwitch(); mode = 'youtube'; show('youtube');
         loadYT(d.vid, d.pos || 0, !!d.paused);
@@ -142,10 +187,9 @@ window.addEventListener('message', (e) => {
       break;
     case 'sync':   sync(d.pos || 0, !!d.paused, d.tol || 1.5); break;
     case 'volume': vol = d.v; applyVol(); break;
-    case 'stop':   stopYT(); killTwitch(); mode = null; ended = false; show(null); break;
+    case 'stop':   stopYT(); killTwitch(); mode = null; ended = false; hint(''); show(null); break;
     case 'adclick':
       if (d.debug && Array.isArray(d.points)) {
-        // Kalibrierung: rote Punkte zeigen, wo geklickt wird (fangen selbst keine Klicks ab)
         d.points.forEach(p => {
           const dot = document.createElement('div');
           dot.style.cssText = `position:absolute;left:${p.x * 100}%;top:${p.y * 100}%;width:18px;height:18px;margin:-9px;border-radius:50%;background:rgba(255,0,0,.85);border:2px solid #fff;pointer-events:none;z-index:99`;
@@ -153,7 +197,6 @@ window.addEventListener('message', (e) => {
           setTimeout(() => dot.remove(), 4000);
         });
       }
-      // Die Klicks auf "Überspringen" können außerhalb einer Werbung das Video pausieren -> Status danach wiederherstellen
       clearTimeout(window._adT);
       window._adT = setTimeout(() => {
         try { if (yt && ytReady && !ended) { if (d.paused) yt.pauseVideo(); else yt.playVideo(); } } catch (e) {}
