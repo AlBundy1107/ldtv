@@ -126,6 +126,22 @@ window.addEventListener('message', (e) => {
     case 'sync':   sync(d.pos || 0, !!d.paused, d.tol || 1.5); break;
     case 'volume': vol = d.v; applyVol(); break;
     case 'stop':   stopYT(); killTwitch(); mode = null; show(null); break;
+    case 'adclick':
+      if (d.debug && Array.isArray(d.points)) {
+        // Kalibrierung: rote Punkte zeigen, wo geklickt wird (fangen selbst keine Klicks ab)
+        d.points.forEach(p => {
+          const dot = document.createElement('div');
+          dot.style.cssText = `position:absolute;left:${p.x * 100}%;top:${p.y * 100}%;width:18px;height:18px;margin:-9px;border-radius:50%;background:rgba(255,0,0,.85);border:2px solid #fff;pointer-events:none;z-index:99`;
+          document.body.appendChild(dot);
+          setTimeout(() => dot.remove(), 4000);
+        });
+      }
+      // Die Klicks auf "Überspringen" können außerhalb einer Werbung das Video pausieren -> Status danach wiederherstellen
+      clearTimeout(window._adT);
+      window._adT = setTimeout(() => {
+        try { if (yt && ytReady) { if (d.paused) yt.pauseVideo(); else yt.playVideo(); } } catch (e) {}
+      }, 900);
+      break;
   }
 });
 </script>
