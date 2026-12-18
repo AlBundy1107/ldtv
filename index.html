@@ -18,7 +18,7 @@
 <div id="tw" class="layer"></div>
 
 <script>
-let mode = null, vol = 0;
+let mode = null, vol = 0, ended = false, curVid = null, curSid = null;
 let yt = null, ytReady = false, ytPending = null, ytQueue = [], ytLoading = false;
 let tw = null, twQueue = [], twLoading = false;
 
@@ -56,6 +56,7 @@ function killTwitch() { if (tw) { document.getElementById('tw').innerHTML = ''; 
 function stopYT() { if (yt && ytReady) { try { yt.stopVideo(); } catch (e) {} } ytPending = null; }
 
 function startYT(id, pos, paused) {
+  ended = false;
   yt.loadVideoById({ videoId: id, startSeconds: pos });
   applyVol();
   if (paused) setTimeout(() => { try { yt.pauseVideo(); } catch (e) {} }, 600);
@@ -70,6 +71,13 @@ function loadYT(id, pos, paused) {
                       modestbranding: 1, rel: 0, playsinline: 1, start: Math.floor(pos),
                       origin: location.origin },
         events: {
+          onStateChange: (e) => {
+            if (e.data === 0) {            // Video zu Ende -> Logo zeigen, nicht neu starten, Server Bescheid geben
+              ended = true; show(null); reportEnded();
+            } else if (e.data === 1 && mode === 'youtube') {
+              ended = false; show('youtube');
+            }
+          },
           onReady: () => {
             ytReady = true;
             const p = ytPending; ytPending = null;
@@ -96,8 +104,16 @@ function loadTW(ch, paused) {
   });
 }
 
+function reportEnded() {
+  try {
+    fetch('https://ld_tv/duiEnded', { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({ sid: curSid, vid: curVid }) }).catch(() => {});
+  } catch (e) {}
+}
+
 function sync(pos, paused, tol) {
   try {
+    if (mode === 'youtube' && ended) return;   // zu Ende: nicht wieder anwerfen
     if (mode === 'youtube' && yt && ytReady) {
       const cur = yt.getCurrentTime ? yt.getCurrentTime() : 0;
       if (paused) yt.pauseVideo(); else if (yt.getPlayerState() !== 1) yt.playVideo();
@@ -115,6 +131,7 @@ window.addEventListener('message', (e) => {
   switch (d.action) {
     case 'load':
       if (typeof d.volume === 'number') vol = d.volume;
+      curVid = d.vid; curSid = d.sid || null; ended = false;
       if (d.type === 'youtube') {
         killTwitch(); mode = 'youtube'; show('youtube');
         loadYT(d.vid, d.pos || 0, !!d.paused);
@@ -125,7 +142,7 @@ window.addEventListener('message', (e) => {
       break;
     case 'sync':   sync(d.pos || 0, !!d.paused, d.tol || 1.5); break;
     case 'volume': vol = d.v; applyVol(); break;
-    case 'stop':   stopYT(); killTwitch(); mode = null; show(null); break;
+    case 'stop':   stopYT(); killTwitch(); mode = null; ended = false; show(null); break;
     case 'adclick':
       if (d.debug && Array.isArray(d.points)) {
         // Kalibrierung: rote Punkte zeigen, wo geklickt wird (fangen selbst keine Klicks ab)
@@ -139,7 +156,7 @@ window.addEventListener('message', (e) => {
       // Die Klicks auf "Überspringen" können außerhalb einer Werbung das Video pausieren -> Status danach wiederherstellen
       clearTimeout(window._adT);
       window._adT = setTimeout(() => {
-        try { if (yt && ytReady) { if (d.paused) yt.pauseVideo(); else yt.playVideo(); } } catch (e) {}
+        try { if (yt && ytReady && !ended) { if (d.paused) yt.pauseVideo(); else yt.playVideo(); } } catch (e) {}
       }, 900);
       break;
   }
